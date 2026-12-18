@@ -87,6 +87,7 @@ class GibVPNApp(QMainWindow):
         self._xray_processes = set()
         self.current_mode = "min"
         self.warp_enabled = True
+        self.ai_dns = ""
         self.finals_split_enabled = False
         self.manual_server = None
         self.last_connection = {}
@@ -1164,6 +1165,7 @@ class GibVPNApp(QMainWindow):
             self.log(f"[TUN] Удалены остатки прошлых запусков: {', '.join(removed)}")
         config_path = builder.generate_tun_config(
             route_exclude_addresses, interface_name=interface_name,
+            ai_dns=getattr(self, "ai_dns", ""),
             finals_split_enabled=finals_split_enabled,
         )
         self.log(f"[TUN] Starting interface {interface_name}")
@@ -1932,6 +1934,7 @@ class GibVPNApp(QMainWindow):
             block_quic=getattr(self, "block_quic", True),
             resolve_endpoints=False,
             warp_enabled=self.warp_enabled,
+            ai_dns=getattr(self, "ai_dns", ""),
             finals_split_enabled=finals_split,
         )
 
@@ -2014,7 +2017,9 @@ class GibVPNApp(QMainWindow):
         self.log(f"[CORE] Final xray PID: {self.xray_process.pid}")
         self.log(f"[CORE] SOCKS inbound: 127.0.0.1:{builder.SOCKS_PORT}")
         self.log(f"[CORE] HTTP inbound: 127.0.0.1:{builder.HTTP_PORT}")
-        if self.warp_enabled and builder.get_warp_settings():
+        if self.ai_dns in builder.AI_DNS:
+            self.log(f"[DNS] Gemini и Antigravity через {self.ai_dns} вне VPN")
+        elif self.warp_enabled and builder.get_warp_settings():
             self.log("[ROUTING] ChatGPT/OpenAI -> personal WARP -> selected VPN server")
             self.log("[ROUTING] Antigravity (all processes) -> personal WARP -> selected VPN server")
         else:
@@ -2762,6 +2767,9 @@ class GibVPNApp(QMainWindow):
 
                 self.current_mode = data.get("current_mode", "min")
                 self.warp_enabled = bool(data.get("warp_enabled", True))
+                self.ai_dns = data.get("ai_dns", "")
+                if self.ai_dns not in builder.AI_DNS:
+                    self.ai_dns = ""
                 self.finals_split_enabled = bool(data.get("finals_split_enabled", False))
                 self.manual_server = data.get("manual_server")
                 self.last_connection = data.get("last_connection", {})
@@ -2867,6 +2875,7 @@ class GibVPNApp(QMainWindow):
         data = {
             "current_mode": self.current_mode,
             "warp_enabled": self.warp_enabled,
+            "ai_dns": self.ai_dns,
             "finals_split_enabled": self.finals_split_enabled,
             "manual_server": self.manual_server,
             "last_connection": self.last_connection,
@@ -2940,6 +2949,7 @@ class GibVPNApp(QMainWindow):
             "settings": {
                 "current_mode": self.current_mode,
                 "warp_enabled": self.warp_enabled,
+                "ai_dns": self.ai_dns,
                 "finals_split_enabled": self.finals_split_enabled,
                 "manual_server": self.manual_server,
                 "autostart_enabled": self.autostart_enabled,
@@ -2984,6 +2994,7 @@ class GibVPNApp(QMainWindow):
         if isinstance(st, dict):
             self.current_mode = st.get("current_mode", self.current_mode)
             self.warp_enabled = bool(st.get("warp_enabled", self.warp_enabled))
+            self.ai_dns = st.get("ai_dns", self.ai_dns)
             self.finals_split_enabled = bool(st.get("finals_split_enabled", self.finals_split_enabled))
             manual = st.get("manual_server")
             self.manual_server = manual if isinstance(manual, dict) and "protocol" in manual else None

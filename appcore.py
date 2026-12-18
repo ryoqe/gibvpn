@@ -1562,7 +1562,7 @@ def emergency_fix_internet():
     return True, log_lines
 
 
-CURRENT_APP_VERSION = "3.0.50"
+CURRENT_APP_VERSION = "3.0.51"
 
 
 def is_newer_version(candidate, current):

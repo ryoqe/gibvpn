@@ -20,6 +20,32 @@ def response(body, url="https://flow.google.com/", code=200):
     return SimpleNamespace(text=body, url=url, status_code=code)
 
 
+class SmartDnsRouting(unittest.TestCase):
+    def test_smart_dns_scope_and_precedence(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(builder, "WORK_DIR", folder):
+            for name in ("", "unknown", *builder.AI_DNS):
+                with self.subTest(provider=name):
+                    path = pathlib.Path(folder, "config.json")
+                    builder.generate_final_config(SERVER, config_path=str(path), warp_enabled=False, ai_dns=name)
+                    config = json.loads(path.read_text(encoding="utf-8"))
+                    tun = json.loads(pathlib.Path(builder.generate_tun_config(ai_dns=name)).read_text(encoding="utf-8"))
+                    routes = tun["route"]["rules"]
+                    hosts = [r["override_address"] for r in routes if "override_address" in r]
+                    if name not in builder.AI_DNS:
+                        self.assertNotIn("dns", config)
+                        self.assertFalse(hosts)
+                        continue
+                    self.assertEqual(config["dns"]["servers"], ["https+local://" + builder.AI_DNS[name] + "/dns-query"])
+                    rule = config["routing"]["rules"][1]
+                    self.assertEqual(rule["outboundTag"], "ai-smart-dns")
+                    self.assertEqual(rule["port"], "443")
+                    self.assertEqual(hosts, ["gemini.google.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"])
+                    self.assertEqual(rule["domain"], ["full:" + h for h in hosts])
+                    app = next(i for i, r in enumerate(routes) if "Antigravity.exe" in r.get("process_name", []))
+                    self.assertTrue(all(i < app for i, r in enumerate(routes) if "override_address" in r))
+
+
+
 class FlowChecks(unittest.TestCase):
     def test_normal_page(self):
         self.assertTrue(flow_response_result(response('<title>Google Flow</title><a>Sign in</a>'))[0])

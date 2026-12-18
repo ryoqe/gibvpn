@@ -549,6 +549,23 @@ class SettingsDialog(QDialog):
         self.lbl_connection_mode.setStyleSheet("color: #475569;")
         form_misc.addRow("Подключение:", self.lbl_connection_mode)
 
+        self.ai_dns = QComboBox()
+        self.ai_dns.addItem("Как обычно (VPN / WARP)", "")
+        for name in builder.AI_DNS:
+            self.ai_dns.addItem(name, name)
+        self.ai_dns.setCurrentIndex(max(0, self.ai_dns.findData(self.parent_app.ai_dns)))
+
+        def change_ai_dns():
+            self.parent_app.ai_dns = self.ai_dns.currentData()
+            self.parent_app.save_settings()
+
+        self.ai_dns.currentIndexChanged.connect(change_ai_dns)
+        form_misc.addRow("Smart DNS для ИИ", self.ai_dns)
+        hint = QLabel("Сайт Gemini и API Antigravity пойдут через выбранный сервис "
+                      "в обход VPN после переподключения.")
+        hint.setWordWrap(True)
+        form_misc.addRow(hint)
+
         self.chk_finals_split = QCheckBox("THE FINALS: уменьшить задержку")
         self.chk_finals_split.setChecked(self.parent_app.finals_split_enabled)
         self.chk_finals_split.setToolTip(

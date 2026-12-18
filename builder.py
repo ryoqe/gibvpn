@@ -1193,10 +1193,16 @@ def _pin_wireguard_endpoint(warp_settings):
     return pinned
 
 
+AI_DNS = {"Magic DNS": "dns.magicdns.ru", "Перевал": "free.pereval.top"}
+AI_HOSTS = (
+    "gemini.google.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com",
+)
+
+
 def generate_final_config(
     best_server, use_zapret=False, block_quic=True,
     resolve_endpoints=False, warp_enabled=True, config_path=None, local_port_base=None,
-    finals_split_enabled=False,
+    finals_split_enabled=False, ai_dns="",
 ):
     # Disposable probes supply their own path/ports without changing the live
     # listener globals or overwriting the connection's config.json.
@@ -1509,6 +1515,17 @@ def generate_final_config(
         }
     }
 
+    if ai_dns in AI_DNS:
+        config["dns"] = {"servers": ["https+local://" + AI_DNS[ai_dns] + "/dns-query"],
+                         "queryStrategy": "UseIPv4"}
+        outbounds.append({"tag": "ai-smart-dns", "protocol": "freedom",
+                          "settings": {"domainStrategy": "ForceIPv4"}})
+        rules.insert(2 if finals_split_enabled else 1, {
+            "type": "field", "network": "tcp", "port": "443",
+            "domain": ["full:" + host for host in AI_HOSTS],
+            "outboundTag": "ai-smart-dns",
+        })
+
     for inbound, port in zip(config["inbounds"], ports):
         inbound["port"] = port
     if finals_split_enabled:
@@ -1551,7 +1568,7 @@ def get_physical_default_gateway():
     return None
 
 
-def generate_tun_config(route_exclude_addresses=None, interface_name=None, finals_split_enabled=False):
+def generate_tun_config(route_exclude_addresses=None, interface_name=None, finals_split_enabled=False, ai_dns=""):
     """Generate a full-device TUN config that forwards every packet to Xray.
 
     Xray still owns server selection and transport.  sing-box only creates the
@@ -1756,6 +1773,16 @@ def generate_tun_config(route_exclude_addresses=None, interface_name=None, final
             "type": "socks", "tag": "games-vpn-out",
             "server": "127.0.0.1", "server_port": GAMES_SOCKS_PORT,
         })
+    if ai_dns in AI_DNS:
+        # SOCKS must carry the hostname even when the app resolved it earlier.
+        routes = config["route"]["rules"]
+        sniff = next(rule for rule in routes if rule.get("action") == "sniff")
+        routes.remove(sniff)
+        index = next(i for i, rule in enumerate(routes) if "xray.exe" in rule.get("process_name", [])) + 1
+        routes[index:index] = [sniff] + [
+            {"network": "tcp", "port": 443, "domain": [host], "action": "route",
+             "override_address": host, "outbound": "xray-out"} for host in AI_HOSTS
+        ]
     exclusions = []
     all_exclude_addrs = list(route_exclude_addresses or [])
     if gateway_ip and gateway_ip not in all_exclude_addrs:
