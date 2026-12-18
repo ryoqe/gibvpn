@@ -94,6 +94,31 @@ class SmartDnsRouting(unittest.TestCase):
                              next(r["port"] for r in config["inbounds"] if r["tag"] == "chrome-socks-in"))
 
 
+class ChromeSelectionTests(unittest.TestCase):
+    def test_button_only_rotates_browser(self):
+        app = mock.Mock(is_running=True)
+        GibVPNApp.on_auto_clicked(app)
+        app._chrome_route.rotate.set.assert_called_once()
+        app.stop_vpn.assert_not_called()
+        app._start_current_mode.assert_not_called()
+
+    def test_unknown_and_conflicting_regions_fail(self):
+        from chrome_route import google_region
+        for body, expected in [('{"MgUcDb":"CA"}', 'CA'), ('{"MgUcDb":"AT","B4pZbd":"RU"}', ''), ('', '')]:
+            self.assertEqual(google_region(response(body, "https://www.google.com/")), expected)
+
+    def test_region_blocks_and_http_errors(self):
+        import chrome_route
+        with mock.patch.object(chrome_route.requests, "Session") as factory:
+            get = factory.return_value.__enter__.return_value.get
+            for country, code in [('RU',200), ('CA',429), ('CA',200)]:
+                get.side_effect = [response('{"MgUcDb":"%s"}' % country, chrome_route.GOOGLE),
+                                   response('<title>Google Gemini</title>', chrome_route.GEMINI, code),
+                                   response('<title>Google Flow</title>Sign in')]
+                self.assertEqual(chrome_route.check_route(38001)[0], country == 'CA' and code == 200)
+
+
+
 class RecoveryTests(unittest.TestCase):
     def test_native_crash_only(self):
         from gui import should_resume_after_exit

@@ -18,6 +18,7 @@ from ai_probe import (FLOW_URL, flow_response_result, omni_available,
                       clear_proxy_backup, recover_proxy_backup)
 
 import builder
+from chrome_route import ChromeRoute
 import appcore
 from appcore import (
     APP_DIR, WORK_DIR, LOG_PATH,
@@ -70,6 +71,7 @@ def normalize_check_sites(value):
 
 
 class GibVPNApp(QMainWindow):
+    chrome_selected = pyqtSignal(object, str)
     reconnect_signal = pyqtSignal(object, str)
     log_signal = pyqtSignal(str)
     status_signal = pyqtSignal(str, str)
@@ -88,6 +90,7 @@ class GibVPNApp(QMainWindow):
         self._xray_processes = set()
         self.current_mode = "min"
         self.warp_enabled = True
+        self._chrome_route = None
         self.chrome_warp = False
         self.chrome_ai = False
         self.ai_dns = ""
@@ -178,6 +181,7 @@ class GibVPNApp(QMainWindow):
 
         self._log_lines = []
 
+        self.chrome_selected.connect(self._remember_chrome)
         self.reconnect_signal.connect(self._restart_vpn_from_watcher)
         self.log_signal.connect(self._log_slot)
         self.status_signal.connect(self._status_slot)
@@ -528,8 +532,8 @@ class GibVPNApp(QMainWindow):
         self.btn_auto.setFixedSize(mode_btn_size, mode_btn_size)
         self.btn_auto.setStyleSheet(self._round_btn_style(selected=False))
         self.btn_auto.setToolTip(
-            "Найти сервер для Gemini по реальному доступу к flow.google.com. "
-            "Региональная заглушка означает, что сервер не подходит."
+            "При отдельном WARP сменить только сервер Chrome с проверкой региона Google, "
+            "Gemini и Flow. Иначе запустить общий подбор по Flow."
         )
         self.btn_auto.clicked.connect(self.on_auto_clicked)
 
@@ -901,7 +905,30 @@ class GibVPNApp(QMainWindow):
             self.stop_vpn()
             self._start_current_mode(resume_last=False)
 
+    def _chrome_candidates(self):
+        servers, sub = self._collect_servers_for_start()
+        preferred = self.ai_last_servers.get("chrome_warp", [])
+        if not isinstance(preferred, list):
+            preferred = []
+        allowed = {}
+        for server in servers or []:
+            key = builder.server_key(server)
+            if key and self._server_state(sub, key) != "blocked":
+                allowed.setdefault(key, server)
+        return [allowed[k] for k in sorted(allowed, key=lambda k:
+                preferred.index(k) if k in preferred else len(preferred))]
+
+    def _remember_chrome(self, route, key):
+        if route is self._chrome_route:
+            old = self.ai_last_servers.get("chrome_warp", [])
+            self.ai_last_servers["chrome_warp"] = [key] + [k for k in old if k != key][:7]
+            self.save_settings()
+
     def on_auto_clicked(self):
+        if self.is_running and self._chrome_route is not None:
+            self.log("[Chrome] ИИ: ищу другой сервер только для Chrome")
+            self._chrome_route.rotate.set()
+            return
         self.manual_server = None
         self.current_mode = "auto"
         self.save_settings()
@@ -1927,7 +1954,6 @@ class GibVPNApp(QMainWindow):
             resolve_endpoints=False,
             warp_enabled=self.warp_enabled,
             ai_dns=getattr(self, "ai_dns", ""),
-            chrome_warp=getattr(self, "chrome_warp", False) is True and self.use_tun,
             chrome_ai=getattr(self, "chrome_ai", False) is True and not getattr(self, "chrome_warp", False),
             finals_split_enabled=finals_split,
         )
@@ -2012,7 +2038,10 @@ class GibVPNApp(QMainWindow):
         self.log(f"[CORE] SOCKS inbound: 127.0.0.1:{builder.SOCKS_PORT}")
         self.log(f"[CORE] HTTP inbound: 127.0.0.1:{builder.HTTP_PORT}")
         if self.use_tun and self.chrome_warp:
-            self.log("[TUN] Весь Chrome через отдельный WARP поверх VPN, без Smart DNS")
+            self.log("[Chrome] Автоподбор WARP по региону Google, Gemini и Flow")
+            self._chrome_route = ChromeRoute(builder.SOCKS_PORT + 5, self._chrome_candidates,
+                                             self._spawn_xray, self.log, self.chrome_selected.emit)
+            self._chrome_route.thread.start()
         elif self.use_tun and self.chrome_ai:
             self.log("[TUN] Google Chrome использует маршрут Antigravity")
         if self.ai_dns in builder.AI_DNS:
@@ -2133,6 +2162,9 @@ class GibVPNApp(QMainWindow):
 
     def stop_vpn(self, recovering=False):
         self.is_running = False
+        route, self._chrome_route = self._chrome_route, None
+        if route is not None:
+            route.close()
         guard, self._crash_guard = self._crash_guard, None
         if guard is not None:
             terminate_process(guard)
