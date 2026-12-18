@@ -46,6 +46,33 @@ class SmartDnsRouting(unittest.TestCase):
 
 
 
+    def test_chrome_ai_tun(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(builder, "WORK_DIR", folder):
+            for enabled in (False, True):
+                for dns in ("", "Magic DNS"):
+                    options = dict(ai_dns=dns, chrome_ai=enabled)
+                    path = pathlib.Path(folder, "config.json")
+                    builder.generate_final_config(SERVER, config_path=str(path), warp_enabled=False, **options)
+                    rules = json.loads(path.read_text(encoding="utf-8"))["routing"]["rules"]
+                    tun = json.loads(pathlib.Path(builder.generate_tun_config(**options)).read_text(encoding="utf-8"))
+                    routes = tun["route"]["rules"]
+                    app = next(r for r in routes if "Antigravity.exe" in r.get("process_name", []))
+                    self.assertEqual("chrome.exe" in app["process_name"], enabled)
+                    self.assertEqual(app["outbound"], "xray-warp-out")
+                    hosts = [r["override_address"] for r in routes[:routes.index(app)]
+                             if "chrome.exe" in r.get("process_name", [])]
+                    self.assertEqual(hosts, list(builder.CHROME_AI_HOSTS) if enabled and dns else [])
+                    if hosts:
+                        rule = next(r for r in rules if "full:notebook.google.com" in r.get("domain", []))
+                        self.assertEqual(rule["inboundTag"], ["warp-socks-in"])
+                        self.assertEqual(rule["outboundTag"], "ai-smart-dns")
+                        self.assertNotIn("full:accounts.google.com", rule["domain"])
+                        self.assertEqual(rule["domain"], ["full:" + h for h in hosts])
+                        self.assertIn("flow.google.com", hosts)
+                        self.assertIn("aistudio.google.com", hosts)
+
+
+
 class RecoveryTests(unittest.TestCase):
     def test_native_crash_only(self):
         from gui import should_resume_after_exit

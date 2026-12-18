@@ -1194,6 +1194,14 @@ def _pin_wireguard_endpoint(warp_settings):
 
 
 AI_DNS = {"Magic DNS": "dns.magicdns.ru", "Перевал": "free.pereval.top"}
+CHROME_AI_HOSTS = (
+    "notebooklm.google.com", "notebooklm.google", "aistudio.google.com",
+    "notebook.google.com", "notebook.google", "notebooklm.googleapis.com",
+    "ai.studio", "ai.google.dev", "makersuite.google.com", "labs.google",
+    "flow.google", "flow.google.com", "aisandbox-pa.googleapis.com",
+    "alkalimakersuite-pa.clients6.google.com", "alkalicontent-pa.clients6.google.com",
+    "generativelanguage.googleapis.com", "robinfrontend-pa.googleapis.com",
+)
 AI_HOSTS = (
     "gemini.google.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com",
 )
@@ -1202,7 +1210,7 @@ AI_HOSTS = (
 def generate_final_config(
     best_server, use_zapret=False, block_quic=True,
     resolve_endpoints=False, warp_enabled=True, config_path=None, local_port_base=None,
-    finals_split_enabled=False, ai_dns="",
+    finals_split_enabled=False, ai_dns="", chrome_ai=False,
 ):
     # Disposable probes supply their own path/ports without changing the live
     # listener globals or overwriting the connection's config.json.
@@ -1526,6 +1534,14 @@ def generate_final_config(
             "outboundTag": "ai-smart-dns",
         })
 
+        if chrome_ai:
+            rules.insert(3 if finals_split_enabled else 2, {
+                "type": "field", "network": "tcp", "port": "443",
+                "inboundTag": ["warp-socks-in"],
+                "domain": ["full:" + host for host in CHROME_AI_HOSTS],
+                "outboundTag": "ai-smart-dns",
+            })
+
     for inbound, port in zip(config["inbounds"], ports):
         inbound["port"] = port
     if finals_split_enabled:
@@ -1568,7 +1584,7 @@ def get_physical_default_gateway():
     return None
 
 
-def generate_tun_config(route_exclude_addresses=None, interface_name=None, finals_split_enabled=False, ai_dns=""):
+def generate_tun_config(route_exclude_addresses=None, interface_name=None, finals_split_enabled=False, ai_dns="", chrome_ai=False):
     """Generate a full-device TUN config that forwards every packet to Xray.
 
     Xray still owns server selection and transport.  sing-box only creates the
@@ -1669,7 +1685,7 @@ def generate_tun_config(route_exclude_addresses=None, interface_name=None, final
             {"type": "socks", "tag": "xray-out", "server": "127.0.0.1", "server_port": SOCKS_PORT},
             {
                 # Xray routes this local entry through WARP. It is selected
-                # only by the Antigravity process rule below.
+                # by Antigravity and optionally Chrome.
                 "type": "socks",
                 "tag": "xray-warp-out",
                 "server": "127.0.0.1",
@@ -1710,6 +1726,7 @@ def generate_tun_config(route_exclude_addresses=None, interface_name=None, final
                     # still used WARP, giving Google two exit IP addresses.
                     "process_name": [
                         "Antigravity.exe",
+                        *(["chrome.exe"] if chrome_ai else []),
                         "language_server.exe",
                         "agy.exe",
                         "agy-node.exe",
@@ -1783,6 +1800,12 @@ def generate_tun_config(route_exclude_addresses=None, interface_name=None, final
             {"network": "tcp", "port": 443, "domain": [host], "action": "route",
              "override_address": host, "outbound": "xray-out"} for host in AI_HOSTS
         ]
+        if chrome_ai:
+            routes[index + 1:index + 1] = [
+                {"process_name": ["chrome.exe"], "network": "tcp", "port": 443,
+                 "domain": [host], "action": "route", "override_address": host,
+                 "outbound": "xray-warp-out"} for host in CHROME_AI_HOSTS
+            ]
     exclusions = []
     all_exclude_addrs = list(route_exclude_addresses or [])
     if gateway_ip and gateway_ip not in all_exclude_addrs:

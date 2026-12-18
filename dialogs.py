@@ -566,6 +566,21 @@ class SettingsDialog(QDialog):
         hint.setWordWrap(True)
         form_misc.addRow(hint)
 
+        self.chrome_ai = QCheckBox("Весь Google Chrome через маршрут Antigravity")
+        self.chrome_ai.setChecked(self.parent_app.chrome_ai)
+
+        def change_chrome_ai(enabled):
+            self.parent_app.chrome_ai = enabled
+            self.parent_app.save_settings()
+
+        self.chrome_ai.toggled.connect(change_chrome_ai)
+        form_misc.addRow(self.chrome_ai)
+        chrome_hint = QLabel("В полном VPN после переподключения Chrome использует WARP или VPN. "
+                             "При выборе Smart DNS адреса Google AI, включая NotebookLM, AI Studio "
+                             "и Flow, идут через него вне VPN.")
+        chrome_hint.setWordWrap(True)
+        form_misc.addRow(chrome_hint)
+
         self.chk_finals_split = QCheckBox("THE FINALS: уменьшить задержку")
         self.chk_finals_split.setChecked(self.parent_app.finals_split_enabled)
         self.chk_finals_split.setToolTip(
