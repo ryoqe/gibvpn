@@ -46,6 +46,74 @@ class SmartDnsRouting(unittest.TestCase):
 
 
 
+class RecoveryTests(unittest.TestCase):
+    def test_native_crash_only(self):
+        from gui import should_resume_after_exit
+        for code in (0, 1, 0xc000013a, 0x40010004):
+            self.assertFalse(should_resume_after_exit(code, 120))
+        self.assertFalse(should_resume_after_exit(0xc0000005, 5))
+        self.assertTrue(should_resume_after_exit(0xc0000005, 120))
+
+    def test_engine_exits(self):
+        import subprocess
+        import sys
+        with subprocess.Popen([sys.executable, "-c", "raise SystemExit(7)"],
+                              stderr=subprocess.PIPE) as proc:
+            app = mock.Mock(is_running=True, xray_process=proc, tun_process=proc)
+            GibVPNApp.auto_reconnect_worker(app, proc)
+            app.reconnect_signal.emit.assert_called_once_with(proc, "Xray остановлен (код 7)")
+            app.reconnect_signal.reset_mock()
+            GibVPNApp._watch_tun_process(app, proc)
+            app.reconnect_signal.emit.assert_called_once_with(proc, "sing-box остановлен (код завершения 7)")
+
+    def test_failed_probes_reset_after_success(self):
+        import subprocess
+        proc = mock.Mock()
+        proc.wait.side_effect = subprocess.TimeoutExpired("xray", 2)
+        app = mock.Mock(is_running=True, xray_process=proc)
+        app._base_proxy_ready.side_effect = [False, False, True, False, False, False]
+        with mock.patch("gui.time.monotonic", side_effect=range(0, 600, 30)):
+            GibVPNApp.auto_reconnect_worker(app, proc)
+        self.assertEqual(app._base_proxy_ready.call_count, 6)
+        app.reconnect_signal.emit.assert_called_once()
+
+    def test_stale_and_duplicate_events(self):
+        proc = object()
+        app = mock.Mock(is_running=True, _force_quit=False, _worker=None, xray_process=proc,
+                        tun_process=None, auto_reconnect=True, _recovery_times=[])
+        GibVPNApp._restart_vpn_from_watcher(app, object(), "old")
+        app.stop_vpn.assert_not_called()
+        app.is_running = False
+        GibVPNApp._restart_vpn_from_watcher(app, proc, "stopped")
+        app.stop_vpn.assert_not_called()
+        app.is_running = True
+        app._recovery_times = [time.monotonic()] * 3
+        GibVPNApp._restart_vpn_from_watcher(app, proc, "too many")
+        app._start_current_mode.assert_not_called()
+        app.show_dialog_signal.emit.assert_called_once()
+
+    def test_recovery_starts_selection_once(self):
+        proc = object()
+        app = mock.Mock(is_running=True, _force_quit=False, xray_process=proc,
+                        tun_process=None, auto_reconnect=True, _recovery_times=[])
+        app._worker.isRunning.return_value = False
+        app.stop_vpn.side_effect = lambda **kw: setattr(app, "is_running", False)
+        for _ in range(2):
+            GibVPNApp._restart_vpn_from_watcher(app, proc, "connection lost")
+        app.stop_vpn.assert_called_once_with(recovering=True)
+        app._start_current_mode.assert_called_once_with(resume_last=False)
+        app._tray.showMessage.assert_called_once()
+
+    def test_refresh_only_expired(self):
+        stale = {"url": "stale", "updated_at": 0}
+        active = {"url": "fresh", "updated_at": time.time()}
+        app = mock.Mock(sub_auto_update_hours=6, subscriptions=[active, stale],
+                        _sub_update_running=False, active_subscription_index=0)
+        GibVPNApp._maybe_auto_update_sub(app)
+        app.update_all_subscriptions_bg.assert_called_once_with([stale])
+
+
+
 class FlowChecks(unittest.TestCase):
     def test_normal_page(self):
         self.assertTrue(flow_response_result(response('<title>Google Flow</title><a>Sign in</a>'))[0])

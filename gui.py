@@ -70,6 +70,7 @@ def normalize_check_sites(value):
 
 
 class GibVPNApp(QMainWindow):
+    reconnect_signal = pyqtSignal(object, str)
     log_signal = pyqtSignal(str)
     status_signal = pyqtSignal(str, str)
     toggle_signal = pyqtSignal(str, str, str, bool)
@@ -108,7 +109,8 @@ class GibVPNApp(QMainWindow):
         self._conn_ping_ms = 0
         self._background_thread = None
         self._reconnect_in_progress = False
-        self._watcher_thread = None
+        self._crash_guard = None
+        self._recovery_times = []
         self._tray = None
         self._tray_notified = False
         self._force_quit = False
@@ -134,7 +136,7 @@ class GibVPNApp(QMainWindow):
         self.subscriptions = []
         self.active_subscription_index = 0
         self.autostart_enabled = False
-        self.auto_reconnect = False
+        self.auto_reconnect = True
         self.connection_mode = "proxy"
         self.use_system_proxy = True
         self.use_tun = False
@@ -174,6 +176,7 @@ class GibVPNApp(QMainWindow):
 
         self._log_lines = []
 
+        self.reconnect_signal.connect(self._restart_vpn_from_watcher)
         self.log_signal.connect(self._log_slot)
         self.status_signal.connect(self._status_slot)
         self.toggle_signal.connect(self._toggle_slot)
@@ -1053,16 +1056,16 @@ class GibVPNApp(QMainWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def update_all_subscriptions_bg(self):
+    def update_all_subscriptions_bg(self, subscriptions=None):
         if self._sub_update_running:
             self.log("Обновление подписок уже выполняется...")
             return
-        subs = [s for s in self.subscriptions if s.get("url")]
+        subs = [s for s in (self.subscriptions if subscriptions is None else subscriptions) if s.get("url")]
         if not subs:
             self.log("Нет подписок с URL для обновления")
             return
         self._sub_update_running = True
-        self.log(f"[SUBS] Фоновое обновление всех подписок ({len(subs)})...")
+        self.log(f"[SUBS] Фоновое обновление подписок ({len(subs)})...")
 
         def work():
             try:
@@ -1098,10 +1101,8 @@ class GibVPNApp(QMainWindow):
             return
 
         self.log(f"[AUTO] Устарели подписки ({len(expired_subs)} шт. >{self.sub_auto_update_hours}ч), обновляю...")
-        if len(expired_subs) == len(self.subscriptions) or self.active_subscription_index == -1:
-            self.update_all_subscriptions_bg()
-        else:
-            self.update_active_subscription_bg()
+        if not self._sub_update_running:
+            self.update_all_subscriptions_bg(expired_subs)
 
     def _running_status_text(self):
         name = self._conn_name or "?"
@@ -1131,6 +1132,7 @@ class GibVPNApp(QMainWindow):
     def _tick_uptime(self):
         if self.is_running and self._connected_at:
             self.set_status(self._running_status_text(), "green")
+            appcore.write_session_log(f"[HEARTBEAT] GUI {os.getpid()} connection active")
 
     def _spawn_xray(self, is_test=False, config_path=None):
         xray_exe = os.path.join(WORK_DIR, "xray.exe")
@@ -1202,22 +1204,8 @@ class GibVPNApp(QMainWindow):
         if not self.is_running or self.tun_process is not proc:
             return
 
-        self.tun_process = None
-        self.is_running = False
-        self._reap_xray(self.xray_process)
-        self.xray_process = None
-        if self.zapret_process:
-            stop_zapret_process(self.zapret_process)
-            self.zapret_process = None
         details = last_lines[-1] if last_lines else f"код завершения {return_code}"
-        self.log(f"[TUN] Аварийная остановка: {details}")
-        self.set_status("VPN ОСТАНОВЛЕН: ОШИБКА TUN", "red")
-        self.set_toggle("СТАРТ", "#42A5F5", "#64B5F6", True)
-        self.show_dialog_signal.emit(
-            "warning", "Полный VPN остановлен",
-            "Сетевой движок завершился. Маршруты Windows уже сняты, "
-            f"Xray остановлен безопасно.\n\n{details}"
-        )
+        self.reconnect_signal.emit(proc, f"sing-box остановлен ({details})")
 
     def _reap_xray(self, proc):
         if proc is not None:
@@ -2041,14 +2029,20 @@ class GibVPNApp(QMainWindow):
         self._traffic_last = None
         self._start_traffic_poll()
 
-        if start_watcher and getattr(self, "auto_reconnect", False):
-            if self._watcher_thread is None or not self._watcher_thread.is_alive():
-                self.log("[CORE] Auto-reconnect watcher started")
-                self._watcher_thread = threading.Thread(target=self.auto_reconnect_worker, daemon=True)
-                self._watcher_thread.start()
+        if start_watcher and getattr(self, "auto_reconnect", False) is True:
+            threading.Thread(target=self.auto_reconnect_worker,
+                             args=(self.xray_process,), daemon=True).start()
+            if getattr(sys, "frozen", False):
+                try:
+                    self._crash_guard = subprocess.Popen(
+                        [sys.executable, "--watch-session", str(os.getpid())],
+                        creationflags=subprocess.CREATE_NO_WINDOW)
+                except OSError:
+                    log_exception("Cannot start session guard")
+            self.log("[CORE] Контроль соединения включён")
 
     def _base_proxy_ready(self):
-        # Used only for a cached automatic start, before installing TUN routes.
+        # Used for cached starts and ongoing checks through the local proxy.
         # A manual server selection still connects without availability tests.
         with requests.Session() as session:
             session.trust_env = False
@@ -2127,8 +2121,13 @@ class GibVPNApp(QMainWindow):
                     down += val
         return up, down
 
-    def stop_vpn(self):
+    def stop_vpn(self, recovering=False):
         self.is_running = False
+        guard, self._crash_guard = self._crash_guard, None
+        if guard is not None:
+            terminate_process(guard)
+        if not recovering:
+            self._recovery_times.clear()
         if self._background_thread and self._background_thread.is_alive():
             try:
                 self._background_thread.join(timeout=2)
@@ -2189,52 +2188,63 @@ class GibVPNApp(QMainWindow):
         self._traffic_up_speed = self._traffic_down_speed = 0.0
         self._traffic_last = None
         self.set_status("STOPPED", "gray")
-        self.log("VPN Stopped by user.")
+        self.log("[CORE] Остановка для восстановления" if recovering else "VPN Stopped by user.")
         self.set_toggle("СТАРТ", "#42A5F5", "#64B5F6", True)
 
-    def _restart_vpn_from_watcher(self):
-        if self.is_running:
-            self.log("[CORE] Triggering auto-reconnect on main thread...")
-            self.stop_vpn()
-            self._start_current_mode()
+    def _restart_vpn_from_watcher(self, proc, reason):
+        # A queued event can arrive after Stop or a manual server switch.
+        if (not self.is_running or self._force_quit or proc is None or
+                (proc is not self.xray_process and proc is not self.tun_process)):
+            return
+        worker = getattr(self, "_worker", None)
+        if worker and worker.isRunning():
+            QTimer.singleShot(500, lambda: self._restart_vpn_from_watcher(proc, reason))
+            return
+        now = time.monotonic()
+        self._recovery_times = [t for t in self._recovery_times if now - t < 300]
+        self.log(f"[CORE] ERROR: {reason}")
+        self.stop_vpn(recovering=True)
+        if not self.auto_reconnect or len(self._recovery_times) >= 3:
+            self.set_status("VPN остановлен", "red")
+            self.show_dialog_signal.emit("warning", "VPN остановлен", reason)
+            return
+        self._recovery_times.append(now)
+        if self._tray:
+            self._tray.showMessage("GibVPN", reason + ". Переподключаю VPN")
+        self.log("[CORE] Переподключение после обрыва")
+        self._start_current_mode(resume_last=False)
+        self._worker.finished.connect(self._report_recovery)
 
-    def auto_reconnect_worker(self):
-        self.log("[CORE] Watcher started. Auto-reconnect is active.")
-        failed_attempts = 0
-        while self.is_running:
-            time.sleep(20)
-            if not self.is_running:
-                break
-            if self.xray_process is None:
-                continue
-            if self._reconnect_in_progress:
-                continue
+    def _report_recovery(self):
+        ok = self.is_running and self.xray_process is not None and self.xray_process.poll() is None
+        message = "VPN запущен повторно" if ok else "Переподключение не удалось"
+        self.log("[CORE] " + message)
+        if self._tray:
+            self._tray.showMessage("GibVPN", message)
 
+    def auto_reconnect_worker(self, proc):
+        failures = 0
+        next_probe = time.monotonic() + 20
+        while self.is_running and self.xray_process is proc:
             try:
-                s = requests.Session()
-                s.trust_env = False
-                res = s.get(
-                    "https://cp.cloudflare.com/generate_204",
-                    proxies=self.proxy_dict,
-                    timeout=(3.0, 7.0)
-                )
-                if res.status_code in (200, 204):
-                    failed_attempts = 0
-                    self.log("[CORE] Health check: OK")
-                else:
-                    failed_attempts += 1
-                    self.log(f"[CORE] Health check failed: HTTP {res.status_code}")
-            except Exception as e:
-                failed_attempts += 1
-                self.log(f"[CORE] Health check error: {type(e).__name__}")
-
-            if failed_attempts >= 3:
-                if not self.is_running:
-                    break
-                self.log("[CORE] Connection dropped! Auto-reconnecting...")
-                self.set_status("RECONNECTING...", "red")
-                failed_attempts = 0
-                QTimer.singleShot(0, self._restart_vpn_from_watcher)
+                code = proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                if time.monotonic() < next_probe:
+                    continue
+                ready = self._base_proxy_ready()
+                next_probe = time.monotonic() + 20
+                if not self.is_running or self.xray_process is not proc:
+                    return
+                failures = 0 if ready else failures + 1
+                if failures:
+                    self.log(f"[CORE] Оба теста связи не прошли ({failures}/3)")
+                if failures < 3:
+                    continue
+                reason = "Три проверки связи через VPN подряд не прошли"
+            else:
+                reason = f"Xray остановлен (код {code})"
+            self.reconnect_signal.emit(proc, reason)
+            return
 
     def on_ping_clicked(self):
         if not self.is_running:
@@ -3077,8 +3087,48 @@ class GibVPNApp(QMainWindow):
         return True, "Все настройки и подписки успешно импортированы!"
 
 
+def watch_session(pid):
+    """Observe one GUI process. Never resume after normal exit or End Task."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x101000, False, pid)
+    if not handle:
+        appcore.write_session_log("[GUARD] Не удалось открыть процесс VPN")
+        return
+    started = time.monotonic()
+    try:
+        appcore.write_session_log(f"[GUARD] Контроль PID {pid}")
+        code = wintypes.DWORD()
+        if kernel.WaitForSingleObject(handle, 0xffffffff) != 0:
+            return
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return
+    finally:
+        kernel.CloseHandle(handle)
+    appcore.write_session_log(f"[GUARD] PID {pid} завершён с кодом {code.value:#x}")
+    if not should_resume_after_exit(code.value, time.monotonic() - started):
+        return
+    time.sleep(2)
+    subprocess.Popen([sys.executable, "--start-vpn", "--recovered"],
+                     env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+
+
+def should_resume_after_exit(code, uptime):
+    # Only known native faults / CRT abort. Don't restart on kill or shutdown.
+    return uptime >= 60 and code in (3, 0xc0000005, 0xc0000409, 0xc0000374, 0x40000015)
+
+
 if __name__ == "__main__":
     try:
+        if "--watch-session" in sys.argv and getattr(sys, "frozen", False):
+            watch_session(int(sys.argv[sys.argv.index("--watch-session") + 1]))
+            sys.exit(0)
         app = QApplication(sys.argv)
         app.setStyle("Fusion")
         app.setPalette(QPalette(QColor("#F2F2F7")))
@@ -3098,7 +3148,15 @@ if __name__ == "__main__":
             )
             sys.exit(0)
 
+        import faulthandler
+        crash_file = open(os.path.join(APP_DIR, "faults.log"), "a", encoding="utf-8")
+        faulthandler.enable(crash_file)
+        app.aboutToQuit.connect(lambda: appcore.write_session_log("[GUI] Завершение приложения"))
         win = GibVPNApp()
+        if "--recovered" in sys.argv:
+            win.log("[GUARD] Перезапуск после аварии")
+            if win._tray:
+                win._tray.showMessage("GibVPN", "Восстанавливаю VPN после аварии приложения")
         win.show()
         try:
             from agent_api import AgentAPI
