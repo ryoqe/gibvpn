@@ -913,7 +913,12 @@ class GibVPNApp(QMainWindow):
         allowed = {}
         for server in servers or []:
             key = builder.server_key(server)
-            if key and self._server_state(sub, key) != "blocked":
+            # Explicit Chrome-only exceptions are scoped to this subscription
+            # and exact labels. Shared server keys can represent multiple nodes.
+            label = server.get("remark", "").strip()
+            exceptions = self.ai_last_servers.get("chrome_exceptions", {})
+            allow = label in exceptions.get(key, []) if isinstance(exceptions, dict) else False
+            if key and (self._server_state(sub, key) != "blocked" or allow):
                 allowed.setdefault(key, server)
         return [allowed[k] for k in sorted(allowed, key=lambda k:
                 preferred.index(k) if k in preferred else len(preferred))]

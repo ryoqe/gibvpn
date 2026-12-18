@@ -71,6 +71,8 @@ class ChromeRoute:
         self.rotate = threading.Event()
         self.lock = threading.Lock()
         self.proc = None
+        self.relay = None
+        self.probe_port = appcore.find_free_local_port_block(preferred=23700)
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def close(self):
@@ -78,6 +80,29 @@ class ChromeRoute:
         self.rotate.set()
         with self.lock:
             self.release()
+            appcore.terminate_process(self.relay)
+            self.relay = None
+
+    def switch(self, target):
+        # Keep a working browser route during selection. Switch only after
+        # validation so the tested WARP process keeps its exit address.
+        with self.lock:
+            if self.stop_event.is_set():
+                return
+            with tempfile.TemporaryDirectory(prefix="chrome_relay_") as folder:
+                path = os.path.join(folder, "relay.json")
+                cfg = {
+                    "inbounds": [{"listen": "127.0.0.1", "port": self.port,
+                                  "protocol": "socks", "settings": {"udp": True}}],
+                    "outbounds": [{"protocol": "socks", "settings": {
+                        "servers": [{"address": "127.0.0.1", "port": target}]}}],
+                }
+                with open(path, "w", encoding="utf-8") as out:
+                    json.dump(cfg, out)
+                appcore.terminate_process(self.relay)
+                self.relay = self.spawn(config_path=path)
+                if not appcore.wait_for_local_port(self.port, timeout=3) or self.relay.poll() is not None:
+                    raise RuntimeError("Chrome relay unavailable")
 
     def release(self):
         appcore.terminate_process(self.proc)
@@ -87,13 +112,15 @@ class ChromeRoute:
         failures = 0
         deadline = time.monotonic() + 90
         while not self.rotate.wait(2):
+            if self.relay is None or self.relay.poll() is not None:
+                self.switch(self.probe_port)
             if proc.poll() is not None:
                 self.log("[Chrome] Xray остановлен, ищу замену")
                 return
             if time.monotonic() < deadline:
                 continue
             try:
-                ok, reason = check_route(self.port + 1, full=False)
+                ok, reason = check_route(self.probe_port + 1, full=False)
             except Exception as exc:
                 ok, reason = False, type(exc).__name__
             failures = 0 if ok else failures + 1
@@ -109,6 +136,9 @@ class ChromeRoute:
         while not self.stop_event.is_set():
             self.rotate.clear()
             try:
+                if self.relay is None or self.relay.poll() is not None:
+                    self.switch(self.port - 5)
+                self.log("[Chrome] Пока ищу сервер, Chrome использует основной канал GibVPN")
                 servers = self.candidates()
                 servers.sort(key=lambda s: builder.server_key(s) == previous)
                 for server in servers:
@@ -118,21 +148,25 @@ class ChromeRoute:
                     try:
                         with tempfile.TemporaryDirectory(prefix="chrome_vpn_") as folder:
                             path = os.path.join(folder, "route.json")
-                            chrome_config(server, self.port, path)
+                            chrome_config(server, self.probe_port, path)
                             with self.lock:
                                 if self.stop_event.is_set():
                                     return
                                 self.proc = proc = self.spawn(config_path=path)
-                            if not appcore.wait_for_local_port(self.port + 1, timeout=3) or proc.poll() is not None:
+                            if not appcore.wait_for_local_port(self.probe_port + 1, timeout=3) or proc.poll() is not None:
                                 raise RuntimeError("Chrome listener unavailable")
-                            ok, reason = check_route(self.port + 1)
+                            ok, reason = check_route(self.probe_port + 1)
                             if not ok:
                                 self.log(f"[Chrome] {name}: {reason}")
                                 continue
+                            self.switch(self.probe_port)
                             previous = builder.server_key(server)
                             self.log(f"[Chrome] {name} + WARP, регион Google {reason}, Gemini и Flow открылись")
                             self.selected(self, previous)
-                            self.monitor(proc)
+                            try:
+                                self.monitor(proc)
+                            finally:
+                                self.switch(self.port - 5)
                             break
                     except Exception as exc:
                         self.log(f"[Chrome] {name}: {type(exc).__name__}")

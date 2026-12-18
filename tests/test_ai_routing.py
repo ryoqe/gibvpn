@@ -95,6 +95,15 @@ class SmartDnsRouting(unittest.TestCase):
 
 
 class ChromeSelectionTests(unittest.TestCase):
+    def test_chrome_exceptions_match_label_and_key(self):
+        app = mock.Mock(ai_last_servers={"chrome_exceptions": {"same": ["26b"]}})
+        app._collect_servers_for_start.return_value = ([{"remark": "26a"}, {"remark": "26b"}], {})
+        app._server_state.return_value = "blocked"
+        with mock.patch.object(builder, "server_key", return_value="same"):
+            self.assertEqual(GibVPNApp._chrome_candidates(app), [{"remark": "26b"}])
+            app.ai_last_servers.clear()
+            self.assertEqual(GibVPNApp._chrome_candidates(app), [])
+
     def test_button_only_rotates_browser(self):
         app = mock.Mock(is_running=True)
         GibVPNApp.on_auto_clicked(app)
