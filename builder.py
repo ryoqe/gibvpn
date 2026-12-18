@@ -1210,7 +1210,7 @@ AI_HOSTS = (
 def generate_final_config(
     best_server, use_zapret=False, block_quic=True,
     resolve_endpoints=False, warp_enabled=True, config_path=None, local_port_base=None,
-    finals_split_enabled=False, ai_dns="", chrome_ai=False,
+    finals_split_enabled=False, ai_dns="", chrome_ai=False, chrome_warp=False,
 ):
     # Disposable probes supply their own path/ports without changing the live
     # listener globals or overwriting the connection's config.json.
@@ -1335,7 +1335,9 @@ def generate_final_config(
         if resolve_endpoints else copy.deepcopy(best_server)
     )
     best_server["tag"] = "best-proxy"
-    warp_settings = get_warp_settings() if warp_enabled else None
+    warp_settings = get_warp_settings() if warp_enabled or chrome_warp else None
+    if chrome_warp and not warp_settings:
+        raise RuntimeError("Для отдельного маршрута Chrome нужен профиль WARP")
     if warp_settings:
         warp_settings = _pin_wireguard_endpoint(warp_settings)
 
@@ -1359,7 +1361,7 @@ def generate_final_config(
             # domain/direct rule so all requests keep one WARP exit address.
             "type": "field",
             "inboundTag": ["warp-socks-in", "warp-http-in"],
-            "outboundTag": "warp-proxy" if warp_settings else "best-proxy",
+            "outboundTag": "warp-proxy" if warp_enabled and warp_settings else "best-proxy",
             "network": "tcp,udp",
         },
     ]
@@ -1410,7 +1412,7 @@ def generate_final_config(
     rules.append({
             "type": "field",
             "inboundTag": ["socks-in", "http-in"],
-            "outboundTag": "warp-proxy" if warp_settings else "best-proxy",
+            "outboundTag": "warp-proxy" if warp_enabled and warp_settings else "best-proxy",
             "domain": warp_domains
         })
 
@@ -1542,6 +1544,14 @@ def generate_final_config(
                 "outboundTag": "ai-smart-dns",
             })
 
+    if chrome_warp:
+        # Keep Chrome ahead of the domain-based Smart DNS rules.
+        rules.insert(0, {"type": "field", "inboundTag": ["chrome-socks-in"],
+                         "outboundTag": "warp-proxy", "network": "tcp,udp"})
+        config["inbounds"].append({
+            "tag": "chrome-socks-in", "listen": "127.0.0.1",
+            "port": ports[0] + 5, "protocol": "socks", "settings": {"udp": True},
+        })
     for inbound, port in zip(config["inbounds"], ports):
         inbound["port"] = port
     if finals_split_enabled:
@@ -1584,7 +1594,7 @@ def get_physical_default_gateway():
     return None
 
 
-def generate_tun_config(route_exclude_addresses=None, interface_name=None, finals_split_enabled=False, ai_dns="", chrome_ai=False):
+def generate_tun_config(route_exclude_addresses=None, interface_name=None, finals_split_enabled=False, ai_dns="", chrome_ai=False, chrome_warp=False):
     """Generate a full-device TUN config that forwards every packet to Xray.
 
     Xray still owns server selection and transport.  sing-box only creates the
@@ -1806,6 +1816,15 @@ def generate_tun_config(route_exclude_addresses=None, interface_name=None, final
                  "domain": [host], "action": "route", "override_address": host,
                  "outbound": "xray-warp-out"} for host in CHROME_AI_HOSTS
             ]
+    if chrome_warp:
+        config["outbounds"].append({
+            "tag": "chrome-warp", "type": "socks", "server": "127.0.0.1",
+            "server_port": SOCKS_PORT + 5,
+        })
+        routes = config["route"]["rules"]
+        index = next(i for i, rule in enumerate(routes) if "xray.exe" in rule.get("process_name", [])) + 1
+        routes.insert(index, {"process_name": ["chrome.exe"], "action": "route",
+                              "outbound": "chrome-warp"})
     exclusions = []
     all_exclude_addrs = list(route_exclude_addresses or [])
     if gateway_ip and gateway_ip not in all_exclude_addrs:

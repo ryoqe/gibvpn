@@ -580,6 +580,19 @@ class SettingsDialog(QDialog):
                              "и Flow, идут через него вне VPN.")
         chrome_hint.setWordWrap(True)
         form_misc.addRow(chrome_hint)
+        self.chrome_warp = QCheckBox("Отдельный WARP для всего Chrome без Smart DNS")
+        self.chrome_warp.setChecked(self.parent_app.chrome_warp)
+        self.chrome_ai.setEnabled(not self.parent_app.chrome_warp)
+        chrome_hint.setVisible(not self.parent_app.chrome_warp)
+
+        def change_chrome_warp(enabled):
+            self.chrome_ai.setEnabled(not enabled)
+            chrome_hint.setVisible(not enabled)
+            self.parent_app.chrome_warp = enabled
+            self.parent_app.save_settings()
+
+        self.chrome_warp.toggled.connect(change_chrome_warp)
+        form_misc.addRow(self.chrome_warp)
 
         self.chk_finals_split = QCheckBox("THE FINALS: уменьшить задержку")
         self.chk_finals_split.setChecked(self.parent_app.finals_split_enabled)

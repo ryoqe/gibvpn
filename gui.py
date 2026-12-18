@@ -88,6 +88,7 @@ class GibVPNApp(QMainWindow):
         self._xray_processes = set()
         self.current_mode = "min"
         self.warp_enabled = True
+        self.chrome_warp = False
         self.chrome_ai = False
         self.ai_dns = ""
         self.finals_split_enabled = False
@@ -1169,7 +1170,8 @@ class GibVPNApp(QMainWindow):
         config_path = builder.generate_tun_config(
             route_exclude_addresses, interface_name=interface_name,
             ai_dns=getattr(self, "ai_dns", ""),
-            chrome_ai=getattr(self, "chrome_ai", False) is True,
+            chrome_warp=getattr(self, "chrome_warp", False) is True and self.use_tun,
+            chrome_ai=getattr(self, "chrome_ai", False) is True and not getattr(self, "chrome_warp", False),
             finals_split_enabled=finals_split_enabled,
         )
         self.log(f"[TUN] Starting interface {interface_name}")
@@ -1925,7 +1927,8 @@ class GibVPNApp(QMainWindow):
             resolve_endpoints=False,
             warp_enabled=self.warp_enabled,
             ai_dns=getattr(self, "ai_dns", ""),
-            chrome_ai=getattr(self, "chrome_ai", False) is True,
+            chrome_warp=getattr(self, "chrome_warp", False) is True and self.use_tun,
+            chrome_ai=getattr(self, "chrome_ai", False) is True and not getattr(self, "chrome_warp", False),
             finals_split_enabled=finals_split,
         )
 
@@ -2008,10 +2011,12 @@ class GibVPNApp(QMainWindow):
         self.log(f"[CORE] Final xray PID: {self.xray_process.pid}")
         self.log(f"[CORE] SOCKS inbound: 127.0.0.1:{builder.SOCKS_PORT}")
         self.log(f"[CORE] HTTP inbound: 127.0.0.1:{builder.HTTP_PORT}")
-        if self.use_tun and self.chrome_ai:
+        if self.use_tun and self.chrome_warp:
+            self.log("[TUN] Весь Chrome через отдельный WARP поверх VPN, без Smart DNS")
+        elif self.use_tun and self.chrome_ai:
             self.log("[TUN] Google Chrome использует маршрут Antigravity")
         if self.ai_dns in builder.AI_DNS:
-            self.log(f"[DNS] Gemini и Antigravity через {self.ai_dns} вне VPN")
+            self.log(f"[DNS] Домены ИИ через {self.ai_dns} вне VPN (кроме отдельного WARP Chrome)")
         elif self.warp_enabled and builder.get_warp_settings():
             self.log("[ROUTING] ChatGPT/OpenAI -> personal WARP -> selected VPN server")
             self.log("[ROUTING] Antigravity (all processes) -> personal WARP -> selected VPN server")
@@ -2782,6 +2787,7 @@ class GibVPNApp(QMainWindow):
 
                 self.current_mode = data.get("current_mode", "min")
                 self.warp_enabled = bool(data.get("warp_enabled", True))
+                self.chrome_warp = data.get("chrome_warp") is True
                 self.chrome_ai = data.get("chrome_ai") is True
                 self.ai_dns = data.get("ai_dns", "")
                 if self.ai_dns not in builder.AI_DNS:
@@ -2891,6 +2897,7 @@ class GibVPNApp(QMainWindow):
         data = {
             "current_mode": self.current_mode,
             "warp_enabled": self.warp_enabled,
+            "chrome_warp": self.chrome_warp,
             "chrome_ai": self.chrome_ai,
             "ai_dns": self.ai_dns,
             "finals_split_enabled": self.finals_split_enabled,
@@ -2966,6 +2973,7 @@ class GibVPNApp(QMainWindow):
             "settings": {
                 "current_mode": self.current_mode,
                 "warp_enabled": self.warp_enabled,
+                "chrome_warp": self.chrome_warp,
                 "chrome_ai": self.chrome_ai,
                 "ai_dns": self.ai_dns,
                 "finals_split_enabled": self.finals_split_enabled,
@@ -3012,6 +3020,7 @@ class GibVPNApp(QMainWindow):
         if isinstance(st, dict):
             self.current_mode = st.get("current_mode", self.current_mode)
             self.warp_enabled = bool(st.get("warp_enabled", self.warp_enabled))
+            self.chrome_warp = st.get("chrome_warp", self.chrome_warp) is True
             self.chrome_ai = st.get("chrome_ai", self.chrome_ai) is True
             self.ai_dns = st.get("ai_dns", self.ai_dns)
             self.finals_split_enabled = bool(st.get("finals_split_enabled", self.finals_split_enabled))

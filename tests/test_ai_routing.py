@@ -73,6 +73,27 @@ class SmartDnsRouting(unittest.TestCase):
 
 
 
+    def test_chrome_warp_does_not_change_antigravity(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(builder, "WORK_DIR", folder), \
+                mock.patch.object(builder, "get_warp_settings", return_value={"peers": []}):
+            path = pathlib.Path(folder, "config.json")
+            options = dict(ai_dns="Magic DNS", chrome_warp=True)
+            builder.generate_final_config(SERVER, config_path=str(path), warp_enabled=False, **options)
+            config = json.loads(path.read_text(encoding="utf-8"))
+            rules = config["routing"]["rules"]
+            self.assertEqual(rules[0]["inboundTag"], ["chrome-socks-in"])
+            self.assertEqual(rules[0]["outboundTag"], "warp-proxy")
+            self.assertEqual(next(r for r in rules if "warp-socks-in" in r.get("inboundTag", []))["outboundTag"], "best-proxy")
+            self.assertIn("full:daily-cloudcode-pa.googleapis.com", next(r["domain"] for r in rules if r["outboundTag"] == "ai-smart-dns"))
+            tun = json.loads(pathlib.Path(builder.generate_tun_config(**options)).read_text(encoding="utf-8"))
+            routes = tun["route"]["rules"]
+            chrome = next(r for r in routes if "chrome.exe" in r.get("process_name", []))
+            self.assertEqual(chrome["outbound"], "chrome-warp")
+            self.assertLess(routes.index(chrome), next(i for i,r in enumerate(routes) if r.get("action") == "sniff"))
+            self.assertEqual(next(r["server_port"] for r in tun["outbounds"] if r["tag"] == "chrome-warp"),
+                             next(r["port"] for r in config["inbounds"] if r["tag"] == "chrome-socks-in"))
+
+
 class RecoveryTests(unittest.TestCase):
     def test_native_crash_only(self):
         from gui import should_resume_after_exit

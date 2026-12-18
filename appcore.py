@@ -479,7 +479,7 @@ def find_free_local_port_block(preferred=None):
     candidates = ((10808, 11808, 12808, 13808, 20808, 21808, 30808)
                   if preferred is None else range(int(preferred), 64000, 100))
     for base in candidates:
-        ports = (base, base + 1, base + 2, base + 3, base + 4, base + 77)
+        ports = (base, base + 1, base + 2, base + 3, base + 4, base + 5, base + 77)
         sockets = []
         try:
             for port in ports:
@@ -1562,7 +1562,7 @@ def emergency_fix_internet():
     return True, log_lines
 
 
-CURRENT_APP_VERSION = "3.0.53"
+CURRENT_APP_VERSION = "3.0.54"
 
 
 def is_newer_version(candidate, current):
