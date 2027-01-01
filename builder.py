@@ -144,12 +144,12 @@ def _common_stream_settings(q, network="tcp"):
                 tls["alpn"] = alpn_list
         if security == "reality":
             pbk = q.get("pbk", "").strip()
-            # Validate 32-byte base64 curve25519 public key
+            # Validate 32-byte base64url curve25519 public key (also accept standard base64).
             valid_pbk = False
             if pbk:
                 try:
                     padded = pbk + '=' * (-len(pbk) % 4)
-                    raw = base64.b64decode(padded)
+                    raw = base64.urlsafe_b64decode(padded.replace('+', '-').replace('/', '_'))
                     if len(raw) == 32:
                         valid_pbk = True
                 except Exception:

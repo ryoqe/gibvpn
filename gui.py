@@ -1178,8 +1178,24 @@ class GibVPNApp(QMainWindow):
         proc = subprocess.Popen(
             [xray_exe, "run", "-c", config_path],
             cwd=WORK_DIR,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             startupinfo=startupinfo
         )
+        proc._gib_stderr_tail = []
+
+        def _drain_stderr(p):
+            try:
+                for raw in iter(p.stderr.readline, b""):
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if line:
+                        p._gib_stderr_tail.append(line)
+                        if len(p._gib_stderr_tail) > 8:
+                            del p._gib_stderr_tail[:-8]
+            except Exception:
+                pass
+
+        threading.Thread(target=_drain_stderr, args=(proc,), daemon=True).start()
         appcore.attach_process_to_app_job(proc)
         if is_test:
             self._xray_processes.add(proc)
@@ -1480,12 +1496,22 @@ class GibVPNApp(QMainWindow):
         best_bps = -1.0
 
         for orig_i, srv in candidates:
+            proc = None
+            port_base = None
             try:
-                builder.generate_final_config(srv, use_zapret=False, block_quic=True)
-                proc = self._spawn_xray(is_test=True)
-                time.sleep(0.3)
-                speed_bps, sp_str = builder.measure_server_speed(builder.SOCKS_PORT)
-                self._reap_xray(proc)
+                port_base = appcore.find_free_local_port_block(preferred=19000)
+                with tempfile.TemporaryDirectory(prefix="gibvpn_speed_") as tmp:
+                    cfg_path = os.path.join(tmp, "speed.json")
+                    builder.generate_final_config(
+                        srv, use_zapret=False, block_quic=True,
+                        warp_enabled=False, config_path=cfg_path,
+                        local_port_base=port_base,
+                    )
+                    proc = self._spawn_xray(is_test=True, config_path=cfg_path)
+                    if not appcore.wait_for_local_port(port_base, timeout=3.0) or proc.poll() is not None:
+                        self.log(f"[SPEED] Server #{orig_i}: тестовый канал не запустился")
+                        continue
+                    speed_bps, sp_str = builder.measure_server_speed(port_base)
                 key = builder.server_key(srv)
                 self.log(f"[SPEED] Server #{orig_i} ({key}): {sp_str}")
                 if sub:
@@ -1496,12 +1522,19 @@ class GibVPNApp(QMainWindow):
                     best_server = srv
             except Exception as e:
                 self.log(f"[SPEED] Server #{orig_i} test failed: {e}")
+            finally:
+                if proc is not None:
+                    self._reap_xray(proc)
 
-        if best_server is None:
+        if best_server is None or best_bps <= 0:
             best_index, best_server = candidates[0]
             best_bps = 0.0
-
-        self.log(f"[SPEED] Winner: #{best_index} ({builder.fmt_speed(best_bps)})")
+            self.log(
+                f"[SPEED] Тест скорости не удался ни на одном кандидате; "
+                f"подключаю лучший по пингу (#{best_index})"
+            )
+        else:
+            self.log(f"[SPEED] Winner: #{best_index} ({builder.fmt_speed(best_bps)})")
         self._start_best_server(best_server, best_index, 0)
 
     def smart_start_auto(self):
@@ -1800,18 +1833,34 @@ class GibVPNApp(QMainWindow):
         if not servers_with_index:
             return []
 
-        # If testing more than 6 servers, pre-filter with fast parallel TCP handshake
-        if len(servers_with_index) > 6:
+        # Pre-sort by fast parallel TCP handshake, then probe in batches so a
+        # few DPI-blocked low-RTT nodes never hide working servers behind them.
+        if len(servers_with_index) > 12:
             self.log(f"[CORE] Быстрый TCP пинг для {len(servers_with_index)} серверов...")
             tcp_candidates = self._run_fast_tcp_ping(servers_with_index, timeout=1.5)
             if tcp_candidates:
-                # Pick top candidates for deep Xray HTTP 204 test
-                servers_with_index = [(i, s) for i, s, _ in tcp_candidates[:6]]
-                self.log(f"[CORE] Выбрано {len(servers_with_index)} лучших серверов для полной проверки через Xray")
+                ordered = [(i, s) for i, s, _ in tcp_candidates]
+                self.log(f"[CORE] TCP ответили: {len(ordered)}/{len(servers_with_index)}, проверяю через Xray")
             else:
                 self.log("[CORE] TCP handshake не ответил ни на одном сервере, пробуем базовый список...")
-                servers_with_index = servers_with_index[:6]
+                ordered = list(servers_with_index)
+        else:
+            ordered = list(servers_with_index)
 
+        if kill_existing:
+            self.kill_orphaned_xray()
+
+        batch_size = 16
+        for start in range(0, len(ordered), batch_size):
+            batch = ordered[start:start + batch_size]
+            mapped = self._run_ping_batch(batch)
+            if mapped:
+                return mapped
+            if start + batch_size < len(ordered):
+                self.log(f"[CORE] Партия {start + 1}–{start + len(batch)} не ответила, проверяю следующую...")
+        return []
+
+    def _run_ping_batch(self, servers_with_index):
         test_servers = [srv for _, srv in servers_with_index]
         base_port = 11000 + (getattr(self, "_test_port_offset", 0) % 10) * 200
         self._test_port_offset = getattr(self, "_test_port_offset", 0) + 1
@@ -1819,9 +1868,6 @@ class GibVPNApp(QMainWindow):
         builder.generate_test_config(
             test_servers, base_port=base_port, config_path=test_config_path
         )
-
-        if kill_existing:
-            self.kill_orphaned_xray()
 
         self.log(f"[CORE] Starting ping test for {len(test_servers)} servers (base_port={base_port})...")
         test_process = self._spawn_xray(is_test=True, config_path=test_config_path)
@@ -1980,10 +2026,12 @@ class GibVPNApp(QMainWindow):
 
         self.xray_process = self._spawn_xray()
         if self.xray_process.poll() is not None or not appcore.wait_for_local_port(builder.SOCKS_PORT):
+            tail = getattr(self.xray_process, "_gib_stderr_tail", [])
+            details = f": {tail[-1]}" if tail else ""
             self._reap_xray(self.xray_process)
             self.xray_process = None
             raise RuntimeError(
-                f"Xray не открыл собственный локальный порт {builder.SOCKS_PORT}"
+                f"Xray не открыл собственный локальный порт {builder.SOCKS_PORT}{details}"
             )
         if verify_before_tun and not self._base_proxy_ready():
             raise RuntimeError("Последний VPN-сервер не отвечает; маршруты Windows не изменялись")
@@ -2141,8 +2189,11 @@ class GibVPNApp(QMainWindow):
     def _query_inbound_traffic(self):
         startupinfo = subprocess.STARTUPINFO()
         startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        xray_exe = os.path.join(WORK_DIR, "xray.exe")
+        if not os.path.exists(xray_exe):
+            xray_exe = "xray.exe"
         out = subprocess.run(
-            ["xray.exe", "api", "statsquery",
+            [xray_exe, "api", "statsquery",
              "-server", f"127.0.0.1:{builder.XRAY_API_PORT}",
              "-pattern", "inbound>>>"],
             capture_output=True, text=True, timeout=5,

@@ -135,6 +135,23 @@ class TestSubscriptionParser(unittest.TestCase):
         self.assertIn("fm=", roundtrip)
         self.assertIn("extra=", roundtrip)
 
+    def test_parse_vless_reality_base64url_pbk(self):
+        import base64
+        # 32-byte key whose base64url form contains both '-' and '_'.
+        raw = bytes([0xfb, 0xff, 0xfe] + list(range(29)))
+        pbk = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+        self.assertIn("-", pbk)
+        self.assertIn("_", pbk)
+        link = (
+            f"vless://12345678-1234-1234-1234-123456789abc@node.example.com:443"
+            f"?encryption=none&flow=xtls-rprx-vision&security=reality&sni=example.com"
+            f"&fp=firefox&pbk={pbk}&sid=1234&type=tcp#RealityURLSafe"
+        )
+        parsed = builder.parse_link(link, "r-urlsafe")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["streamSettings"]["security"], "reality")
+        self.assertEqual(parsed["streamSettings"]["realitySettings"]["publicKey"], pbk)
+
 
 if __name__ == "__main__":
     unittest.main()

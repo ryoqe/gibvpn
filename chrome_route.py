@@ -102,7 +102,9 @@ class ChromeRoute:
                 appcore.terminate_process(self.relay)
                 self.relay = self.spawn(config_path=path)
                 if not appcore.wait_for_local_port(self.port, timeout=3) or self.relay.poll() is not None:
-                    raise RuntimeError("Chrome relay unavailable")
+                    tail = getattr(self.relay, "_gib_stderr_tail", [])
+                    detail = f": {tail[-1]}" if tail else ""
+                    raise RuntimeError(f"Chrome relay unavailable{detail}")
 
     def release(self):
         appcore.terminate_process(self.proc)
@@ -177,5 +179,5 @@ class ChromeRoute:
                     self.log("[Chrome] Нет подходящего сервера, повтор через 30 секунд")
                     self.rotate.wait(30)
             except Exception as exc:
-                self.log(f"[Chrome] Ошибка подбора {type(exc).__name__}")
+                self.log(f"[Chrome] Ошибка подбора {type(exc).__name__}: {exc}")
                 self.rotate.wait(30)
