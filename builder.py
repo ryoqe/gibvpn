@@ -116,7 +116,7 @@ def _query_dict(qs):
     return {k: v[0] if v else "" for k, v in parsed.items()}
 
 
-def _common_stream_settings(q, network="tcp"):
+def _common_stream_settings(q, network="tcp", include_finalmask=False):
     """Build streamSettings from a query dict."""
     security = q.get("security", "none") or "none"
     sni = q.get("sni", "")
@@ -213,18 +213,19 @@ def _common_stream_settings(q, network="tcp"):
                 },
             }
         }
-    fm_raw = q.get("fm", "").strip()
-    if fm_raw:
-        try:
-            fm_obj = json.loads(fm_raw)
-            if isinstance(fm_obj, dict) and fm_obj:
-                stream["finalmask"] = fm_obj
-        except (ValueError, TypeError):
-            pass
+    if include_finalmask:
+        fm_raw = q.get("fm", "").strip()
+        if fm_raw:
+            try:
+                fm_obj = json.loads(fm_raw)
+                if isinstance(fm_obj, dict) and fm_obj:
+                    stream["finalmask"] = fm_obj
+            except (ValueError, TypeError):
+                pass
     return stream
 
 
-def parse_vless(url, tag):
+def parse_vless(url, tag, include_finalmask=False):
     if not url.startswith("vless://"):
         return None
     body = url[8:]
@@ -274,7 +275,7 @@ def parse_vless(url, tag):
         "protocol": "vless",
         "remark": name,
         "settings": vless_settings,
-        "streamSettings": _common_stream_settings(q, network),
+        "streamSettings": _common_stream_settings(q, network, include_finalmask=include_finalmask),
     }
 
 

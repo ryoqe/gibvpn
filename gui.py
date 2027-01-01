@@ -1646,22 +1646,22 @@ class GibVPNApp(QMainWindow):
             "https": f"socks5h://127.0.0.1:{port}"
         }
         test_urls = [
-            "http://cp.cloudflare.com/generate_204",
+            "https://cp.cloudflare.com/generate_204",
             "https://www.google.com/generate_204",
-            "http://connectivitycheck.gstatic.com/generate_204"
+            "https://connectivitycheck.gstatic.com/generate_204",
         ]
         s = requests.Session()
         s.trust_env = False
-        timeout_val = min(3.0, self.ping_timeout)
+        timeout_val = min(4.0, max(2.5, self.ping_timeout))
         for url in test_urls:
             start = time.time()
             try:
                 res = s.get(
                     url,
                     proxies=proxies,
-                    timeout=(1.5, timeout_val)
+                    timeout=(2.5, timeout_val)
                 )
-                if res.status_code in (200, 204, 301, 302):
+                if res.status_code == 204:
                     result_list.append((index, time.time() - start))
                     return
             except requests.exceptions.ConnectionError:
@@ -1681,8 +1681,9 @@ class GibVPNApp(QMainWindow):
         for name, url in self.check_sites.items():
             start = time.time()
             try:
-                res = s.get(url, proxies=proxies, timeout=(2.0, 3.0))
-                if res.status_code in (200, 204, 301, 302):
+                res = s.get(url, proxies=proxies, timeout=(2.5, 4.0))
+                expected = (204,) if "generate_204" in url else (200,)
+                if res.status_code in expected:
                     reachable += 1
                     pings.append(time.time() - start)
             except Exception:
@@ -1873,7 +1874,9 @@ class GibVPNApp(QMainWindow):
         test_process = self._spawn_xray(is_test=True, config_path=test_config_path)
         results = []
         try:
-            time.sleep(0.7)
+            appcore.wait_for_local_port(base_port, timeout=4.0)
+            if test_process.poll() is not None:
+                return []
             max_workers = min(20, max(1, len(servers_with_index)))
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = [
@@ -1918,7 +1921,9 @@ class GibVPNApp(QMainWindow):
         test_process = self._spawn_xray(is_test=True, config_path=test_config_path)
         results = []
         try:
-            time.sleep(1.5)
+            appcore.wait_for_local_port(base_port, timeout=4.0)
+            if test_process.poll() is not None:
+                return []
             max_workers = min(20, max(1, len(servers_with_index)))
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = [
@@ -1927,7 +1932,7 @@ class GibVPNApp(QMainWindow):
                 ]
                 for f in futures:
                     try:
-                        f.result(timeout=12.0)
+                        f.result(timeout=14.0)
                     except Exception:
                         pass
         finally:

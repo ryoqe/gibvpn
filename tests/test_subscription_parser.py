@@ -122,7 +122,10 @@ class TestSubscriptionParser(unittest.TestCase):
             "encryption": "none",
         })
         link = f"vless://12345678-1234-1234-1234-123456789abc@cdn.example.com:443?{qs}#FMNode"
-        parsed = builder.parse_link(link, "fm-test")
+        parsed_default = builder.parse_link(link, "fm-default")
+        self.assertIsNotNone(parsed_default)
+        self.assertNotIn("finalmask", parsed_default["streamSettings"])
+        parsed = builder.parse_vless(link, "fm-test", include_finalmask=True)
         self.assertIsNotNone(parsed)
         self.assertNotIn("vnext", parsed["settings"])
         self.assertEqual(parsed["settings"]["address"], "cdn.example.com")

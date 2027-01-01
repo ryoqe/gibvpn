@@ -3,9 +3,12 @@ import sys
 import json
 import time
 import shutil
+import tempfile
 import urllib.parse
 import threading
 from concurrent.futures import ThreadPoolExecutor
+
+import requests
 
 import builder
 import appcore
@@ -1837,41 +1840,89 @@ class ServerListDialog(QDialog):
         sub = self.parent_app._active_subscription()
 
         def worker():
-            def ping_one(idx):
+            # Probe through an isolated Xray instance so pings bypass the live
+            # TUN adapter and test real proxy + TLS/REALITY handshake instead
+            # of a misleading raw TCP connect.
+            valid = []
+            for idx in indices:
                 srv = self.servers[idx]
-                key = builder.server_key(srv)
-                host = builder.server_address(srv)
-                port = builder.server_port(srv)
-                if not host or not port:
+                if builder.server_address(srv) and builder.server_port(srv):
+                    valid.append((idx, srv))
+                else:
                     try:
                         self.ping_update.emit(idx, "—")
                     except RuntimeError:
                         pass
-                    return
 
-                start = time.time()
+            def mark_fail(idx):
+                key = builder.server_key(self.servers[idx])
+                if sub:
+                    sub.setdefault("pings", {})[key] = 9999
                 try:
-                    import socket
-                    s = socket.create_connection((host, port), timeout=1.5)
-                    s.close()
-                    ms = int((time.time() - start) * 1000)
-                    text = f"{ms} ms"
-                    if sub:
-                        sub.setdefault("pings", {})[key] = ms
-                except Exception:
-                    ms = 9999
-                    text = "FAIL"
-                    if sub:
-                        sub.setdefault("pings", {})[key] = ms
-
-                try:
-                    self.ping_update.emit(idx, text)
+                    self.ping_update.emit(idx, "FAIL")
                 except RuntimeError:
                     pass
 
-            max_w = min(30, max(1, len(indices)))
-            with ThreadPoolExecutor(max_workers=max_w) as pool:
-                list(pool.map(ping_one, indices))
+            batch_size = 20
+            for start in range(0, len(valid), batch_size):
+                batch = valid[start:start + batch_size]
+                proc = None
+                try:
+                    base_port = appcore.find_free_local_port_block(preferred=16000)
+                    test_servers = []
+                    for local_i, (_idx, srv) in enumerate(batch):
+                        ob = dict(srv)
+                        ob["tag"] = f"dlg-ping-{local_i}"
+                        test_servers.append(ob)
+                    with tempfile.TemporaryDirectory(prefix="gibvpn_dlg_ping_") as tmp:
+                        cfg_path = os.path.join(tmp, "ping.json")
+                        builder.generate_test_config(test_servers, base_port=base_port, config_path=cfg_path)
+                        proc = appcore.start_xray_process(WORK_DIR, config_path=cfg_path)
+                        if not appcore.wait_for_local_port(base_port, timeout=4.0) or proc.poll() is not None:
+                            for idx, _srv in batch:
+                                mark_fail(idx)
+                            continue
+
+                        def ping_one(local_i, idx):
+                            port = base_port + local_i
+                            key = builder.server_key(self.servers[idx])
+                            proxies = {
+                                "http": f"socks5h://127.0.0.1:{port}",
+                                "https": f"socks5h://127.0.0.1:{port}",
+                            }
+                            ms = 9999
+                            text = "FAIL"
+                            with requests.Session() as sess:
+                                sess.trust_env = False
+                                for url in (
+                                    "https://cp.cloudflare.com/generate_204",
+                                    "https://www.google.com/generate_204",
+                                ):
+                                    t0 = time.time()
+                                    try:
+                                        r = sess.get(url, proxies=proxies, timeout=(2.5, 4.0))
+                                        if r.status_code == 204:
+                                            ms = int((time.time() - t0) * 1000)
+                                            text = f"{ms} ms"
+                                            break
+                                    except Exception:
+                                        continue
+                            if sub:
+                                sub.setdefault("pings", {})[key] = ms
+                            try:
+                                self.ping_update.emit(idx, text)
+                            except RuntimeError:
+                                pass
+
+                        max_w = min(20, max(1, len(batch)))
+                        with ThreadPoolExecutor(max_workers=max_w) as pool:
+                            list(pool.map(lambda p: ping_one(p[0], p[1][0]), enumerate(batch)))
+                except Exception:
+                    for idx, _srv in batch:
+                        mark_fail(idx)
+                finally:
+                    if proc:
+                        appcore.stop_xray_process(proc)
 
             try:
                 self.ping_finished.emit()
@@ -1898,10 +1949,19 @@ class ServerListDialog(QDialog):
                 key = builder.server_key(srv)
                 proc = None
                 try:
-                    builder.generate_final_config(srv, use_zapret=False, block_quic=True)
-                    proc = appcore.start_xray_process(WORK_DIR)
-                    time.sleep(0.3)
-                    speed_bps, sp_str = builder.measure_server_speed(builder.SOCKS_PORT)
+                    port_base = appcore.find_free_local_port_block(preferred=17000)
+                    with tempfile.TemporaryDirectory(prefix="gibvpn_dlg_speed_") as tmp:
+                        cfg_path = os.path.join(tmp, "speed.json")
+                        builder.generate_final_config(
+                            srv, use_zapret=False, block_quic=True,
+                            warp_enabled=False, config_path=cfg_path,
+                            local_port_base=port_base,
+                        )
+                        proc = appcore.start_xray_process(WORK_DIR, config_path=cfg_path)
+                        if not appcore.wait_for_local_port(port_base, timeout=3.0) or proc.poll() is not None:
+                            speed_bps, sp_str = 0.0, "FAIL"
+                        else:
+                            speed_bps, sp_str = builder.measure_server_speed(port_base)
                     if sub:
                         sub.setdefault("speeds", {})[key] = speed_bps
                     try:
