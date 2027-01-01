@@ -95,7 +95,7 @@ class ChromeRoute:
                     "inbounds": [{"listen": "127.0.0.1", "port": self.port,
                                   "protocol": "socks", "settings": {"udp": True}}],
                     "outbounds": [{"protocol": "socks", "settings": {
-                        "servers": [{"address": "127.0.0.1", "port": target}]}}],
+                        "address": "127.0.0.1", "port": target}}],
                 }
                 with open(path, "w", encoding="utf-8") as out:
                     json.dump(cfg, out)

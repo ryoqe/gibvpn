@@ -320,15 +320,10 @@ def parse_vmess(url, tag):
         "protocol": "vmess",
         "remark": cfg.get("ps", tag),
         "settings": {
-            "vnext": [{
-                "address": host,
-                "port": port,
-                "users": [{
-                    "id": cfg.get("id", ""),
-                    "alterId": alter_id,
-                    "security": cfg.get("scy", "auto"),
-                }],
-            }]
+            "address": host,
+            "port": port,
+            "id": cfg.get("id", ""),
+            "security": cfg.get("scy", "auto"),
         },
         "streamSettings": _common_stream_settings(q, network),
     }
@@ -358,11 +353,9 @@ def parse_trojan(url, tag):
         "protocol": "trojan",
         "remark": name,
         "settings": {
-            "servers": [{
-                "address": host,
-                "port": port,
-                "password": password,
-            }]
+            "address": host,
+            "port": port,
+            "password": password,
         },
         "streamSettings": _common_stream_settings(q, network),
     }
@@ -409,12 +402,10 @@ def parse_shadowsocks(url, tag):
         "protocol": "shadowsocks",
         "remark": name,
         "settings": {
-            "servers": [{
-                "address": host,
-                "port": port,
-                "method": method,
-                "password": password,
-            }]
+            "address": host,
+            "port": port,
+            "method": method,
+            "password": password,
         },
         "streamSettings": _common_stream_settings({}, "tcp"),
     }

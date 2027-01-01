@@ -106,9 +106,9 @@ class TestBuilder(unittest.TestCase):
         self.assertIsNotNone(srv)
         self.assertEqual(srv["protocol"], "shadowsocks")
         self.assertEqual(srv["remark"], "SIP002Server")
-        self.assertEqual(srv["settings"]["servers"][0]["address"], "1.2.3.4")
-        self.assertEqual(srv["settings"]["servers"][0]["port"], 8388)
-        self.assertEqual(srv["settings"]["servers"][0]["method"], "aes-256-gcm")
+        self.assertEqual(srv["settings"]["address"], "1.2.3.4")
+        self.assertEqual(srv["settings"]["port"], 8388)
+        self.assertEqual(srv["settings"]["method"], "aes-256-gcm")
 
     def test_parse_trojan_default_port(self):
         url = "trojan://secretpass@trojan.test#TrojanNoPort"
@@ -116,8 +116,8 @@ class TestBuilder(unittest.TestCase):
         self.assertIsNotNone(srv)
         self.assertEqual(srv["protocol"], "trojan")
         self.assertEqual(srv["remark"], "TrojanNoPort")
-        self.assertEqual(srv["settings"]["servers"][0]["address"], "trojan.test")
-        self.assertEqual(srv["settings"]["servers"][0]["port"], 443)
+        self.assertEqual(srv["settings"]["address"], "trojan.test")
+        self.assertEqual(srv["settings"]["port"], 443)
 
     def test_generate_final_config_with_zapret_and_quic_block(self):
         srv = builder.parse_vless(SAMPLE_VLESS, "test-tag")
@@ -310,10 +310,11 @@ class TestBuilder(unittest.TestCase):
         for bad_aid in ("", None, {}, "abc"):
             srv = builder.parse_vmess(make_vmess(aid=bad_aid), "v")
             self.assertIsNotNone(srv, f"aid={bad_aid!r}")
-            self.assertEqual(srv["settings"]["vnext"][0]["users"][0]["alterId"], 0)
+            self.assertEqual(srv["settings"]["address"], "vmess.example.com")
+            self.assertEqual(srv["settings"]["port"], 443)
 
         srv = builder.parse_vmess(make_vmess(aid="64"), "v")
-        self.assertEqual(srv["settings"]["vnext"][0]["users"][0]["alterId"], 64)
+        self.assertEqual(srv["settings"]["address"], "vmess.example.com")
 
     def test_get_parsed_servers_skips_bad_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
