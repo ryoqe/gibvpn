@@ -137,6 +137,11 @@ def _common_stream_settings(q, network="tcp"):
             tls["serverName"] = sni
         if fp:
             tls["fingerprint"] = fp
+        alpn_raw = q.get("alpn", "").strip()
+        if alpn_raw:
+            alpn_list = [part.strip() for part in alpn_raw.split(",") if part.strip()]
+            if alpn_list:
+                tls["alpn"] = alpn_list
         if security == "reality":
             pbk = q.get("pbk", "").strip()
             # Validate 32-byte base64 curve25519 public key
@@ -166,16 +171,26 @@ def _common_stream_settings(q, network="tcp"):
             stream["tlsSettings"] = tls
 
     if effective_network == "xhttp":
-        stream["xhttpSettings"] = {
+        xhttp_cfg = {
             "path": q.get("path", "/"),
             "mode": q.get("mode", "auto"),
             "host": q.get("host", ""),
         }
+        extra_raw = q.get("extra", "").strip()
+        if extra_raw:
+            try:
+                extra_obj = json.loads(extra_raw)
+                if isinstance(extra_obj, dict):
+                    xhttp_cfg["extra"] = extra_obj
+            except (ValueError, TypeError):
+                pass
+        stream["xhttpSettings"] = xhttp_cfg
     elif network == "ws":
-        stream["wsSettings"] = {
-            "path": q.get("path", "/"),
-            "headers": {"Host": q.get("host", "")} if q.get("host") else {},
-        }
+        ws_cfg = {"path": q.get("path", "/")}
+        ws_host = q.get("host", "").strip()
+        if ws_host:
+            ws_cfg["host"] = ws_host
+        stream["wsSettings"] = ws_cfg
     elif network == "httpupgrade":
         stream["httpupgradeSettings"] = {
             "path": q.get("path", "/"),
@@ -198,6 +213,14 @@ def _common_stream_settings(q, network="tcp"):
                 },
             }
         }
+    fm_raw = q.get("fm", "").strip()
+    if fm_raw:
+        try:
+            fm_obj = json.loads(fm_raw)
+            if isinstance(fm_obj, dict) and fm_obj:
+                stream["finalmask"] = fm_obj
+        except (ValueError, TypeError):
+            pass
     return stream
 
 
@@ -236,21 +259,21 @@ def parse_vless(url, tag):
     if network not in ("tcp", "kcp", "ws", "http", "h2", "domainsocket", "quic", "grpc", "httpupgrade", "xhttp", "splithttp"):
         return None
 
+    vless_settings = {
+        "address": host,
+        "port": int(port),
+        "id": user,
+        "encryption": q.get("encryption", "none") or "none",
+    }
+    flow = q.get("flow", "").strip()
+    if flow:
+        vless_settings["flow"] = flow
+
     return {
         "tag": tag,
         "protocol": "vless",
         "remark": name,
-        "settings": {
-            "vnext": [{
-                "address": host,
-                "port": int(port),
-                "users": [{
-                    "id": user,
-                    "encryption": q.get("encryption", "none"),
-                    "flow": q.get("flow", ""),
-                }],
-            }]
-        },
+        "settings": vless_settings,
         "streamSettings": _common_stream_settings(q, network),
     }
 
@@ -477,6 +500,8 @@ def server_key(server):
         users = vnext[0].get("users", [])
         if users and isinstance(users[0], dict) and users[0].get("id"):
             extra = str(users[0].get("id"))[:8]
+    elif settings.get("id"):
+        extra = str(settings.get("id"))[:8]
     else:
         srvs = settings.get("servers", [])
         if srvs and isinstance(srvs[0], dict):
@@ -498,6 +523,8 @@ def server_address(server):
     if not isinstance(server, dict):
         return ""
     settings = server.get("settings", {})
+    if settings.get("address"):
+        return settings.get("address", "")
     vnext = settings.get("vnext", [])
     if vnext and isinstance(vnext[0], dict):
         return vnext[0].get("address", "")
@@ -511,6 +538,8 @@ def server_port(server):
     if not isinstance(server, dict):
         return 0
     settings = server.get("settings", {})
+    if settings.get("port"):
+        return settings.get("port", 0)
     vnext = settings.get("vnext", [])
     if vnext and isinstance(vnext[0], dict):
         return vnext[0].get("port", 0)
@@ -536,18 +565,22 @@ def _xray_outbound_to_link(ob, default_remark=""):
 
     if protocol == "vless":
         vnext = settings.get("vnext", [])
-        if not vnext or not isinstance(vnext[0], dict):
+        if vnext and isinstance(vnext[0], dict):
+            srv = vnext[0]
+            host = srv.get("address", "")
+            port = srv.get("port", 443)
+            users = srv.get("users", [])
+            if not users or not isinstance(users[0], dict):
+                return None
+            uid = users[0].get("id", "")
+            flow = users[0].get("flow", "")
+        else:
+            host = settings.get("address", "")
+            port = settings.get("port", 443)
+            uid = settings.get("id", "")
+            flow = settings.get("flow", "")
+        if not host or host in ("0.0.0.0", "127.0.0.1") or not uid:
             return None
-        srv = vnext[0]
-        host = srv.get("address", "")
-        port = srv.get("port", 443)
-        if not host or host in ("0.0.0.0", "127.0.0.1"):
-            return None
-        users = srv.get("users", [])
-        if not users or not isinstance(users[0], dict):
-            return None
-        uid = users[0].get("id", "")
-        flow = users[0].get("flow", "")
         params = {"type": network, "security": security}
         if flow:
             params["flow"] = flow
@@ -566,7 +599,8 @@ def _xray_outbound_to_link(ob, default_remark=""):
         if network == "ws":
             ws = stream.get("wsSettings", {})
             if ws.get("path"): params["path"] = ws.get("path")
-            if ws.get("headers", {}).get("Host"): params["host"] = ws["headers"]["Host"]
+            ws_host = ws.get("host") or ws.get("headers", {}).get("Host")
+            if ws_host: params["host"] = ws_host
         elif network == "grpc":
             grpc = stream.get("grpcSettings", {})
             if grpc.get("serviceName"): params["serviceName"] = grpc.get("serviceName")
@@ -575,6 +609,10 @@ def _xray_outbound_to_link(ob, default_remark=""):
             if xh.get("path"): params["path"] = xh.get("path")
             if xh.get("host"): params["host"] = xh.get("host")
             if xh.get("mode"): params["mode"] = xh.get("mode")
+            if isinstance(xh.get("extra"), dict):
+                params["extra"] = json.dumps(xh["extra"], separators=(",", ":"))
+        if isinstance(stream.get("finalmask"), dict) and stream["finalmask"]:
+            params["fm"] = json.dumps(stream["finalmask"], separators=(",", ":"))
 
         qs = urllib.parse.urlencode(params)
         return f"vless://{uid}@{host}:{port}?{qs}#{urllib.parse.quote(str(remark))}"
@@ -1168,6 +1206,8 @@ def resolved_server_address(server):
 def _pin_server_endpoint(server):
     pinned = copy.deepcopy(server)
     settings = pinned.get("settings", {})
+    if settings.get("address"):
+        settings["address"] = _resolved_ip(settings["address"])
     targets = settings.get("vnext") or settings.get("servers") or []
     if targets and targets[0].get("address"):
         targets[0]["address"] = _resolved_ip(targets[0]["address"])

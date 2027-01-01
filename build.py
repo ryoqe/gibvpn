@@ -26,8 +26,8 @@ import zipfile
 WORK_DIR = os.path.dirname(os.path.abspath(__file__))
 EXE_NAME = "GibVPN_Smart_v3.exe"
 DIST_EXE = os.path.join(WORK_DIR, "dist", EXE_NAME)
-XRAY_VERSION = "26.7.28"
-XRAY_ARCHIVE_SHA256 = "c7172078fca4711bcd92a4774dcd1822544579c58816197575c47533317fd8d1"
+XRAY_VERSION = "26.12.31"
+XRAY_ARCHIVE_SHA256 = "541f954e95784443e84a0fe5fd09d636d139e155273b095cd810adc008bcd4b3"
 XRAY_URL = (
     f"https://github.com/XTLS/Xray-core/releases/download/v{XRAY_VERSION}/"
     "Xray-windows-64.zip"

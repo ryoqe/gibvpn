@@ -50,10 +50,10 @@ class TestBuilder(unittest.TestCase):
         self.assertIsNotNone(srv)
         self.assertEqual(srv["protocol"], "vless")
         self.assertEqual(srv["tag"], "test-tag")
-        vnext = srv["settings"]["vnext"][0]
-        self.assertEqual(vnext["address"], "example.com")
-        self.assertEqual(vnext["port"], 443)
-        self.assertEqual(vnext["users"][0]["id"], "a1b2c3d4-e5f6-7890-abcd-ef1234567890")
+        settings = srv["settings"]
+        self.assertEqual(settings["address"], "example.com")
+        self.assertEqual(settings["port"], 443)
+        self.assertEqual(settings["id"], "a1b2c3d4-e5f6-7890-abcd-ef1234567890")
         self.assertEqual(srv["streamSettings"]["network"], "tcp")
 
     def test_server_key_for_protocols(self):
@@ -71,9 +71,8 @@ class TestBuilder(unittest.TestCase):
         self.assertIsInstance(servers, list)
         if servers:
             for srv in servers:
-                vnext = srv.get("settings", {}).get("vnext", [{}])[0]
-                self.assertIn("address", vnext)
-                self.assertIn("port", vnext)
+                self.assertTrue(builder.server_address(srv))
+                self.assertTrue(builder.server_port(srv))
 
     def test_generate_test_config(self):
         servers = builder.get_parsed_servers()
@@ -97,8 +96,8 @@ class TestBuilder(unittest.TestCase):
         self.assertIsNotNone(srv)
         self.assertEqual(srv["protocol"], "vless")
         self.assertEqual(srv["remark"], "SimpleVless")
-        self.assertEqual(srv["settings"]["vnext"][0]["address"], "1.2.3.4")
-        self.assertEqual(srv["settings"]["vnext"][0]["port"], 443)
+        self.assertEqual(srv["settings"]["address"], "1.2.3.4")
+        self.assertEqual(srv["settings"]["port"], 443)
 
     def test_parse_shadowsocks_sip002(self):
         payload = base64.b64encode(b"aes-256-gcm:password123@1.2.3.4:8388").decode()
@@ -226,7 +225,7 @@ class TestBuilder(unittest.TestCase):
 
     def test_tun_mode_pins_server_without_mutating_source(self):
         srv = builder.parse_vless(SAMPLE_VLESS, "test-tag")
-        original_address = srv["settings"]["vnext"][0]["address"]
+        original_address = builder.server_address(srv)
         with mock.patch.object(
             builder, "_resolved_ip", return_value="203.0.113.7"
         ):
@@ -237,10 +236,10 @@ class TestBuilder(unittest.TestCase):
             cfg = json.load(f)
         best = next(o for o in cfg["outbounds"] if o["tag"] == "best-proxy")
         self.assertEqual(
-            best["settings"]["vnext"][0]["address"], "203.0.113.7"
+            builder.server_address(best), "203.0.113.7"
         )
         self.assertEqual(
-            srv["settings"]["vnext"][0]["address"], original_address
+            builder.server_address(srv), original_address
         )
 
     def test_parse_vless_xhttp(self):

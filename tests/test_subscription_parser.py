@@ -104,6 +104,37 @@ class TestSubscriptionParser(unittest.TestCase):
         self.assertTrue(links[0].startswith("vless://"))
         self.assertIn("singbox.example.com", links[0])
 
+    def test_parse_vless_finalmask_alpn_xhttp_extra_and_flat_settings(self):
+        import urllib.parse
+        fm = {"tcp": [{"type": "fragment", "settings": {"delay": "0", "length": "10-20", "packets": "tlshello"}}]}
+        extra = {"scMaxEachPostBytes": 1000000}
+        qs = urllib.parse.urlencode({
+            "type": "xhttp",
+            "security": "tls",
+            "sni": "cdn.example.com",
+            "fp": "firefox",
+            "alpn": "h2,http/1.1",
+            "path": "/api",
+            "mode": "auto",
+            "host": "cdn.example.com",
+            "extra": json.dumps(extra, separators=(",", ":")),
+            "fm": json.dumps(fm, separators=(",", ":")),
+            "encryption": "none",
+        })
+        link = f"vless://12345678-1234-1234-1234-123456789abc@cdn.example.com:443?{qs}#FMNode"
+        parsed = builder.parse_link(link, "fm-test")
+        self.assertIsNotNone(parsed)
+        self.assertNotIn("vnext", parsed["settings"])
+        self.assertEqual(parsed["settings"]["address"], "cdn.example.com")
+        self.assertEqual(parsed["settings"]["port"], 443)
+        self.assertEqual(parsed["settings"]["id"], "12345678-1234-1234-1234-123456789abc")
+        self.assertEqual(parsed["streamSettings"]["finalmask"], fm)
+        self.assertEqual(parsed["streamSettings"]["tlsSettings"]["alpn"], ["h2", "http/1.1"])
+        self.assertEqual(parsed["streamSettings"]["xhttpSettings"]["extra"], extra)
+        roundtrip = builder._xray_outbound_to_link(parsed)
+        self.assertIn("fm=", roundtrip)
+        self.assertIn("extra=", roundtrip)
+
 
 if __name__ == "__main__":
     unittest.main()
